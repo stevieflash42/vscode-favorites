@@ -2,8 +2,8 @@ import * as vscode from 'vscode'
 
 import { Resource } from '../provider/FavoritesProvider'
 import configMgr from '../helper/configMgr'
-import { getCurrentResources, pathResolve } from '../helper/util'
-import { ItemInSettingsJson } from '../model'
+import { getCurrentResources, isSameResource } from '../helper/util'
+import { DEFAULT_GROUP } from '../enum'
 
 export function deleteFavorite() {
   return vscode.commands.registerCommand('favorites.deleteFavorite', async (value?: Resource | vscode.Uri) => {
@@ -16,35 +16,18 @@ export function deleteFavorite() {
       }
 
       const previousResources = await getCurrentResources()
+      const targetPath = (value as Resource).value || (value as vscode.Uri).fsPath || (value as vscode.Uri).toString()
+      const currentGroup = ((await configMgr.get('currentGroup')) as string) || DEFAULT_GROUP
 
-      const uri = (<Resource>value).resourceUri || <vscode.Uri>value
-
-      if (uri.scheme === 'file') {
-        const fsPath = (<Resource>value).value || (<vscode.Uri>value).fsPath
-
-        const currentGroup = await configMgr.get('currentGroup') as string
-
-        await configMgr.save(
-          'resources',
-          previousResources.filter((r) => {
-            if ((r.filePath !== fsPath && pathResolve(r.filePath) !== fsPath )|| r.group !== currentGroup) {
-              return true
-            }
+      await configMgr.save(
+        'resources',
+        previousResources.filter((r) => {
+          if (r.group === currentGroup && isSameResource(r.filePath, targetPath)) {
             return false
-          })
-        )
-      } else {
-        // Not a file, so remove the stringified uri
-        await configMgr.save(
-          'resources',
-          previousResources.filter((r) => {
-            if (r.filePath !== uri.toString()) {
-              return true
-            }
-            return false
-          })
-        )
-      }
+          }
+          return true
+        }),
+      )
     } catch (error) {
       console.error('Error deleting from favorites:', error)
       vscode.window.showErrorMessage('Failed to delete resource from favorites')

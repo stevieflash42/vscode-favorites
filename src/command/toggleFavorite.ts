@@ -1,6 +1,6 @@
 import * as vscode from 'vscode'
 import configMgr from '../helper/configMgr'
-import { getCurrentResources, isMultiRoots, getSingleRootPath, hasRoot } from '../helper/util'
+import { getCurrentResources, toRelativePath, isSameResource } from '../helper/util'
 import { DEFAULT_GROUP } from '../enum'
 
 export function toggleFavorite() {
@@ -14,22 +14,14 @@ export function toggleFavorite() {
       }
 
       const resourceUri = editor.document.uri
-      const fileName = resourceUri.fsPath
-
-      // Store the stringified uri for any resource that isn't a file
-      const rootPath = getSingleRootPath()
-      const resourcePath =
-        resourceUri.scheme !== 'file'
-          ? resourceUri.toString()
-          : isMultiRoots() || !hasRoot() || !fileName.toLowerCase().startsWith(rootPath.toLowerCase())
-            ? fileName
-            : rootPath.endsWith('/') || rootPath.endsWith('\\')
-              ? fileName.substr(rootPath.length)
-              : fileName.substr(rootPath.length + 1)
+      const resourcePath = toRelativePath(resourceUri)
+      const currentGroup = ((await configMgr.get('currentGroup')) as string) || DEFAULT_GROUP
 
       // Get current resources
       const resources = await getCurrentResources()
-      const resourceIndex = resources.findIndex((r) => r.filePath === resourcePath)
+      const resourceIndex = resources.findIndex(
+        (r) => isSameResource(r.filePath, resourcePath) && r.group === currentGroup,
+      )
 
       if (resourceIndex >= 0) {
         // Remove from favorites
@@ -38,7 +30,6 @@ export function toggleFavorite() {
         vscode.window.showInformationMessage('Removed from favorites')
       } else {
         // Add to favorites
-        const currentGroup = ((await configMgr.get('currentGroup')) as string) || DEFAULT_GROUP
         resources.push({ filePath: resourcePath, group: currentGroup })
         await configMgr.save('resources', resources)
         vscode.window.showInformationMessage('Added to favorites')

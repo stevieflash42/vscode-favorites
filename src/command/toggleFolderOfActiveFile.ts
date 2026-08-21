@@ -1,7 +1,7 @@
 import * as vscode from 'vscode'
 import * as path from 'path'
 import configMgr from '../helper/configMgr'
-import { getCurrentResources, isMultiRoots, getSingleRootPath, hasRoot } from '../helper/util'
+import { getCurrentResources, toRelativePath, isSameResource } from '../helper/util'
 import { DEFAULT_GROUP } from '../enum'
 
 export function toggleFolderOfActiveFile() {
@@ -15,23 +15,17 @@ export function toggleFolderOfActiveFile() {
       }
 
       const resourceUri = editor.document.uri
-      const fileName = resourceUri.fsPath
-      const folderPath = path.dirname(fileName)
-
-      // Store the stringified uri for any resource that isn't a file
-      const rootPath = getSingleRootPath()
-      const normalizedFolderPath =
-        resourceUri.scheme !== 'file'
-          ? resourceUri.toString()
-          : isMultiRoots() || !hasRoot() || !folderPath.toLowerCase().startsWith(rootPath.toLowerCase())
-            ? folderPath
-            : rootPath.endsWith('/') || rootPath.endsWith('\\')
-              ? folderPath.substr(rootPath.length)
-              : folderPath.substr(rootPath.length + 1)
+      const folderUri = resourceUri.scheme === 'file'
+        ? vscode.Uri.file(path.dirname(resourceUri.fsPath))
+        : resourceUri
+      const normalizedFolderPath = toRelativePath(folderUri)
+      const currentGroup = ((await configMgr.get('currentGroup')) as string) || DEFAULT_GROUP
 
       // Get current resources
       const resources = await getCurrentResources()
-      const resourceIndex = resources.findIndex((r) => r.filePath === normalizedFolderPath)
+      const resourceIndex = resources.findIndex(
+        (r) => isSameResource(r.filePath, normalizedFolderPath) && r.group === currentGroup,
+      )
 
       if (resourceIndex >= 0) {
         // Remove from favorites
@@ -40,7 +34,6 @@ export function toggleFolderOfActiveFile() {
         vscode.window.showInformationMessage('Removed folder from favorites')
       } else {
         // Add to favorites
-        const currentGroup = ((await configMgr.get('currentGroup')) as string) || DEFAULT_GROUP
         resources.push({ filePath: normalizedFolderPath, group: currentGroup })
         await configMgr.save('resources', resources)
         vscode.window.showInformationMessage('Added folder to favorites')

@@ -1,5 +1,5 @@
 import * as vscode from 'vscode'
-import { isMultiRoots, getSingleRootPath, getCurrentResources, hasRoot } from '../helper/util'
+import { getCurrentResources, toRelativePath, isSameResource } from '../helper/util'
 import configMgr from '../helper/configMgr'
 import { DEFAULT_GROUP } from '../enum'
 import { ItemInSettingsJson } from '../model'
@@ -29,22 +29,11 @@ export function addToFavoritesGroup() {
         return // User canceled
       }
 
-      const fileName = fileUri.fsPath
       const previousResources = await getCurrentResources()
-
-      // Store the stringified uri for any resource that isn't a file
-      const rootPath = getSingleRootPath()
-      const newResource =
-        fileUri.scheme !== 'file'
-          ? fileUri.toString()
-          : isMultiRoots() || !hasRoot() || !fileName.toLowerCase().startsWith(rootPath.toLowerCase())
-            ? fileName
-            : rootPath.endsWith('/') || rootPath.endsWith('\\')
-              ? fileName.substr(rootPath.length)
-              : fileName.substr(rootPath.length + 1)
+      const newResource = toRelativePath(fileUri)
 
       // Check if the resource is already in the group
-      if (previousResources.some((r) => r.filePath === newResource && r.group === selectedGroup)) {
+      if (previousResources.some((r) => isSameResource(r.filePath, newResource) && r.group === selectedGroup)) {
         return vscode.window.showInformationMessage('Resource already in this group')
       }
 

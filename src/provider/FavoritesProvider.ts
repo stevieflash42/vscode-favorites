@@ -2,7 +2,16 @@ import * as vscode from 'vscode'
 import * as path from 'path'
 import * as os from 'os'
 
-import { getCurrentResources, isMultiRoots, pathResolve, resolveResourcePath } from '../helper/util'
+import {
+  getCurrentResources,
+  isMultiRoots,
+  pathResolve,
+  resolveResourcePath,
+  getResourceUri,
+  toRelativePath,
+  isSameResource,
+  isUriString,
+} from '../helper/util'
 import configMgr from '../helper/configMgr'
 import { DEFAULT_GROUP, FileStat } from '../enum'
 import { Item, ItemInSettingsJson } from '../model'
@@ -66,25 +75,7 @@ export class FavoritesProvider
   }
 
   private getUriFromPath(filePath: string): vscode.Uri {
-    // Windows absolute paths (e.g. C:\foo or C:/foo) must go through Uri.file(),
-    // not Uri.parse() — the drive letter matches the URI scheme regex but is not a URI.
-    const isWindowsAbsolute = /^[A-Za-z]:[/\\]/.test(filePath)
-    if (!isWindowsAbsolute && filePath.match(/^[A-Za-z][A-Za-z0-9+-.]*:/)) {
-      // filePath is a uri string
-      return vscode.Uri.parse(filePath)
-    } else {
-      // filePath is a file path
-      let resolvedPath: string
-      if (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0) {
-        const workspacePath = vscode.workspace.workspaceFolders[0].uri.fsPath
-        // Always resolve relative to workspace root
-        resolvedPath = path.resolve(workspacePath, filePath)
-      } else {
-        // No workspace, use absolute path
-        resolvedPath = path.resolve(filePath)
-      }
-      return vscode.Uri.file(resolvedPath)
-    }
+    return getResourceUri(filePath)
   }
 
   private getConfig<T>(section: string, key: string, defaultValue?: T): T | undefined {
@@ -150,7 +141,7 @@ export class FavoritesProvider
           const entryUri = vscode.Uri.joinPath(uri, e[0])
           // Determine if the original item was a relative path
           const isOriginalRelative =
-            !path.isAbsolute(item.filePath) && !item.filePath.match(/^[A-Za-z][A-Za-z0-9+-.]*:/)
+            !path.isAbsolute(item.filePath) && !isUriString(item.filePath)
 
           let entryPath: string
           if (
@@ -158,14 +149,13 @@ export class FavoritesProvider
             vscode.workspace.workspaceFolders &&
             vscode.workspace.workspaceFolders.length > 0
           ) {
-            const workspacePath = vscode.workspace.workspaceFolders[0].uri.fsPath
             // Use relative path based on the original item's path
             if (item.filePath === '') {
               // Root of workspace
               entryPath = e[0]
             } else {
               // Relative to the original item
-              entryPath = path.join(item.filePath, e[0])
+              entryPath = path.join(item.filePath, e[0]).replace(/\\/g, '/')
             }
           } else {
             // Use absolute path
@@ -324,20 +314,7 @@ export class FavoritesProvider
 
   private getResourceStat(item: ItemInSettingsJson): Thenable<Item> {
     return new Promise((resolve) => {
-      let uri: vscode.Uri
-      // Check if it's an absolute path
-      if (path.isAbsolute(item.filePath)) {
-        // It's an absolute path, treat as file path
-        const resolvedPath = resolveResourcePath(item.filePath)
-        uri = vscode.Uri.file(resolvedPath)
-      } else if (item.filePath.match(/^[A-Za-z][A-Za-z0-9+-.]*:/)) {
-        // filePath is a uri string
-        uri = vscode.Uri.parse(item.filePath)
-      } else {
-        // filePath is a relative file path
-        const resolvedPath = resolveResourcePath(item.filePath)
-        uri = vscode.Uri.file(resolvedPath)
-      }
+      const uri = getResourceUri(item.filePath)
 
       vscode.workspace.fs.stat(uri).then(
         (fileStat) => {
@@ -376,7 +353,7 @@ export class FavoritesProvider
   }
 
   private createResource(item: Item, contextValue: string, fileNameCounts?: Map<string, number>): Resource {
-    const uri = item.uri || vscode.Uri.file(resolveResourcePath(item.filePath))
+    const uri = item.uri || getResourceUri(item.filePath)
     const isDirectory = item.stat === FileStat.DIRECTORY
     const collapsibleState = isDirectory
       ? vscode.TreeItemCollapsibleState.Collapsed
@@ -398,17 +375,9 @@ export class FavoritesProvider
           arguments: [uri],
         }
 
-    // Generate label with directory information for duplicate filenames
-    let label = path.basename(item.filePath)
-    if (!isDirectory && fileNameCounts) {
-      const fileName = path.basename(item.filePath)
-      if (fileNameCounts.get(fileName) && fileNameCounts.get(fileName)! > 1) {
-        const dirName = path.basename(path.dirname(item.filePath))
-        if (dirName && dirName !== '.') {
-          label = `${dirName}/${fileName}`
-        }
-      }
-    }
+    // Generate label: only show file name
+    const normalizedPath = item.filePath.replace(/\\/g, '/')
+    const label = path.posix.basename(normalizedPath)
 
     return new Resource(label, collapsibleState, item.filePath, finalContextValue, command, uri)
   }
@@ -418,17 +387,7 @@ export class FavoritesProvider
     //   and a '.dir' suffix if it represents a directory rather than a file.
     // The when-clauses on our contributions to the 'view/item/context' menu use these modifiers
     //   to be smarter about which commands to offer.
-
-    // Count occurrences of each filename to detect duplicates
-    const fileNameCounts = new Map<string, number>()
-    data.forEach((item) => {
-      if (item.stat === FileStat.FILE) {
-        const fileName = path.basename(item.filePath)
-        fileNameCounts.set(fileName, (fileNameCounts.get(fileName) || 0) + 1)
-      }
-    })
-
-    return data.map((item) => this.createResource(item, contextValue, fileNameCounts))
+    return data.map((item) => this.createResource(item, contextValue))
   }
 
   handleDrag(
@@ -461,14 +420,14 @@ export class FavoritesProvider
         if (uriData) {
           const uriString = await uriData.asString()
           const uri = vscode.Uri.parse(uriString)
-          sourcePaths = [uri.fsPath]
+          sourcePaths = [toRelativePath(uri)]
         } else {
           // Try other common URI formats
           const textData = source.get('text/uri-list')
           if (textData) {
             const text = await textData.asString()
             const uris = text.split('\n').filter((line) => line.trim())
-            sourcePaths = uris.map((uriStr) => vscode.Uri.parse(uriStr).fsPath)
+            sourcePaths = uris.map((uriStr) => toRelativePath(vscode.Uri.parse(uriStr)))
           }
         }
       }
@@ -485,12 +444,14 @@ export class FavoritesProvider
       const otherGroupResources = currentResources.filter((item) => item.group !== currentGroup)
 
       // Remove source items from current group resources (for internal drag)
-      const remainingResources = currentGroupResources.filter((item) => !sourcePaths.includes(item.filePath))
+      const remainingResources = currentGroupResources.filter(
+        (item) => !sourcePaths.some((sp) => isSameResource(sp, item.filePath)),
+      )
 
       // Determine insertion point
       let insertIndex = remainingResources.length
       if (target) {
-        const targetIndex = remainingResources.findIndex((item) => item.filePath === target.value)
+        const targetIndex = remainingResources.findIndex((item) => isSameResource(item.filePath, target.value))
         if (targetIndex !== -1) {
           insertIndex = targetIndex
         }
@@ -536,7 +497,7 @@ export class Resource extends vscode.TreeItem {
   ) {
     super(label, collapsibleState)
 
-    this.resourceUri = uri ? uri : vscode.Uri.file(value)
+    this.resourceUri = uri ? uri : getResourceUri(value)
     this.tooltip = value
   }
 }

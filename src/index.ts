@@ -1,10 +1,9 @@
-// The module 'vscode' contains the VS Code extensibility API
-// Import the module and reference it with the alias vscode in your code below
 import * as vscode from 'vscode'
+import * as path from 'path'
 import { FavoritesProvider } from './provider/FavoritesProvider'
 import { GroupCommandProvider } from './provider/GroupCommandProvider'
 import configMgr from './helper/configMgr'
-import { resolveResourcePath } from './helper/util'
+import { resolveResourcePath, toRelativePath, isSameResource } from './helper/util'
 
 import {
   addToFavorites,
@@ -85,22 +84,11 @@ export function activate(context: vscode.ExtensionContext) {
           return resource
         }
 
-        let oldPath = resolveResourcePath(resource.filePath)
-
         // Check if this resource was renamed
         for (const rename of event.files) {
-          if (oldPath === rename.oldUri.fsPath) {
+          if (isSameResource(resource.filePath, rename.oldUri.fsPath)) {
             updated = true
-            // Update to new path
-            if (!vscode.workspace.workspaceFolders || vscode.workspace.workspaceFolders.length === 0) {
-              return { ...resource, filePath: rename.newUri.fsPath }
-            }
-            const rootPath = vscode.workspace.workspaceFolders[0].uri.fsPath
-            if (rename.newUri.fsPath.startsWith(rootPath)) {
-              return { ...resource, filePath: rename.newUri.fsPath.substr(rootPath.length + 1) }
-            } else {
-              return { ...resource, filePath: rename.newUri.fsPath }
-            }
+            return { ...resource, filePath: toRelativePath(rename.newUri) }
           }
         }
         return resource
@@ -110,11 +98,18 @@ export function activate(context: vscode.ExtensionContext) {
       let folderUpdated = false
       for (const resource of resources) {
         if (typeof resource === 'object' && resource.filePath) {
-          let folderPath = resolveResourcePath(resource.filePath)
+          const folderPath = path.normalize(resolveResourcePath(resource.filePath))
+          const isWin = process.platform === 'win32' || /^[A-Za-z]:/.test(folderPath)
 
           // Check if any renamed file is inside this folder
           for (const rename of event.files) {
-            if (rename.oldUri.fsPath.startsWith(folderPath + require('path').sep)) {
+            const oldPath = path.normalize(rename.oldUri.fsPath)
+            const prefix = folderPath.endsWith(path.sep) ? folderPath : folderPath + path.sep
+            const matches = isWin
+              ? oldPath.toLowerCase().startsWith(prefix.toLowerCase())
+              : oldPath.startsWith(prefix)
+
+            if (matches) {
               folderUpdated = true
               break
             }
