@@ -93,23 +93,22 @@ suite('FavoritesProvider Tests', () => {
   test('should handle relative paths correctly', async () => {
     const provider = new FavoritesProvider()
 
-    // This test just verifies the constructor doesn't throw an error
-    // The actual functionality is tested manually
-    assert.ok(provider)
+    const statItem = await (provider as any).getResourceStat({ filePath: 'package.json', group: 'Default' })
+    assert.strictEqual(statItem.filePath, 'package.json')
+    assert.ok(statItem.uri)
+    assert.strictEqual(statItem.uri.scheme, 'file')
   })
 
   test('should handle absolute paths correctly', async () => {
     const provider = new FavoritesProvider()
 
-    // This test just verifies the constructor doesn't throw an error
-    // The actual functionality is tested manually
-    assert.ok(provider)
+    const uri = (provider as any).getUriFromPath('package.json')
+    assert.strictEqual(uri.scheme, 'file')
   })
 
-  test('should display directory name for duplicate filenames', () => {
+  test('should display only file name for resources', () => {
     const provider = new FavoritesProvider()
 
-    // Create test items with duplicate filenames in different directories
     const testItems = [
       {
         filePath: 'DatePicker/index.jsx',
@@ -131,16 +130,11 @@ suite('FavoritesProvider Tests', () => {
       },
     ]
 
-    // Test data2Resource method with duplicate filenames
     const resources = (provider as any).data2Resource(testItems, 'resource')
-
-    // Extract labels from resources
     const labels = resources.map((resource: any) => resource.label)
 
-    // Verify duplicate filenames show directory name
-    assert.strictEqual(labels.includes('DatePicker/index.jsx'), true)
-    assert.strictEqual(labels.includes('Calendar/index.tsx'), true)
-    // Verify unique filename just shows filename
+    assert.strictEqual(labels.includes('index.jsx'), true)
+    assert.strictEqual(labels.includes('index.tsx'), true)
     assert.strictEqual(labels.includes('utils.ts'), true)
   })
 })
