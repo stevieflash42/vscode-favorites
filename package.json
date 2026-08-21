@@ -17,6 +17,8 @@
     "package": "node esbuild.js --production && npx vsce package",
     "pub": "vsce publish",
     "clean": "rimraf out dist *.vsix",
+    "link-extension": "node scripts/link-extension.js",
+    "unlink-extension": "node scripts/unlink-extension.js",
     "test": "node --experimental-specifier-resolution=node --experimental-vm-modules node_modules/vscode-test/out/runTest.js --extensionDevelopmentPath=. --testPathPattern=src/test"
   },
   "categories": [

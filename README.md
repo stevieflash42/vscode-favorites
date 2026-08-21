@@ -92,8 +92,12 @@ Your favorites are listed in a separate view and can be quickly accessed from th
    ```
 
 4. **Launch extension**:
-   - Press `F5` in VS Code
-   - This will open a new VS Code window with the extension loaded
+   - Press `F5` in VS Code to open an Extension Development Host window.
+
+5. **Live link to host VS Code** (optional):
+   - Run `pnpm run link-extension` to link the repository into `~/.vscode/extensions/` for live dev in your main VS Code instance.
+   - Run `Developer: Reload Window` in VS Code to activate.
+   - Run `pnpm run unlink-extension` to remove the link and restore marketplace version.
 
 ### Build and Test
 
