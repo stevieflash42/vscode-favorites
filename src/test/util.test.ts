@@ -1,6 +1,6 @@
 import * as assert from 'assert'
 import * as vscode from 'vscode'
-import { getCurrentResources, pathResolve, isMultiRoots, hasRoot } from '../helper/util'
+import { getCurrentResources, getScopedResources, isPathInWorkspace, pathResolve, isMultiRoots, hasRoot } from '../helper/util'
 
 suite('Util Tests', () => {
   test('should resolve path correctly', () => {
@@ -23,4 +23,18 @@ suite('Util Tests', () => {
     
     assert.strictEqual(Array.isArray(resources), true)
   })
+
+  test('should get scoped resources', async () => {
+    const scoped = await getScopedResources()
+    
+    assert.strictEqual(Array.isArray(scoped.workspace), true)
+    assert.strictEqual(Array.isArray(scoped.global), true)
+    assert.strictEqual(Array.isArray(scoped.merged), true)
+  })
+
+  test('should check isPathInWorkspace', () => {
+    const result = isPathInWorkspace('some/relative/file.txt')
+    assert.strictEqual(typeof result, 'boolean')
+  })
 })
+

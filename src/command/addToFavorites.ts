@@ -1,8 +1,7 @@
 import * as vscode from 'vscode'
-import { getCurrentResources, toRelativePath, isSameResource } from '../helper/util'
+import { getScopedResources, toRelativePath, isSameResource, isPathInWorkspace } from '../helper/util'
 import configMgr from '../helper/configMgr'
 import { DEFAULT_GROUP } from '../enum'
-import { ItemInSettingsJson } from '../model'
 
 export function addToFavorites() {
   return vscode.commands.registerCommand('favorites.addToFavorites', async (fileUri?: vscode.Uri) => {
@@ -14,20 +13,30 @@ export function addToFavorites() {
         fileUri = vscode.window.activeTextEditor.document.uri
       }
 
-      const previousResources = await getCurrentResources()
+      const scoped = await getScopedResources()
       const newResource = toRelativePath(fileUri)
       const currentGroup = ((await configMgr.get('currentGroup')) as string) || DEFAULT_GROUP
 
-      if (previousResources.some((r) => isSameResource(r.filePath, newResource) && r.group === currentGroup)) {
+      if (scoped.merged.some((r) => isSameResource(r.filePath, newResource) && r.group === currentGroup)) {
         return
       }
 
-      await configMgr.save(
-        'resources',
-        previousResources.concat([
-          { filePath: newResource, group: currentGroup },
-        ] as Array<ItemInSettingsJson>),
-      )
+      const hasWorkspace = !!(vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0)
+      const isWs = hasWorkspace && isPathInWorkspace(newResource)
+
+      if (isWs) {
+        const newWs = [...scoped.workspace, { filePath: newResource, group: currentGroup }].map((r) => ({
+          filePath: r.filePath,
+          group: r.group,
+        }))
+        await configMgr.save('resources', newWs, vscode.ConfigurationTarget.Workspace)
+      } else {
+        const newGlobal = [...scoped.global, { filePath: newResource, group: currentGroup }].map((r) => ({
+          filePath: r.filePath,
+          group: r.group,
+        }))
+        await configMgr.save('resources', newGlobal, vscode.ConfigurationTarget.Global)
+      }
 
       const groups = (await configMgr.get('groups')) as string[]
       if (!groups || groups.length === 0) {
@@ -39,3 +48,4 @@ export function addToFavorites() {
     }
   })
 }
+

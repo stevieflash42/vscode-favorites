@@ -1,7 +1,7 @@
 import * as vscode from 'vscode'
 import * as path from 'path'
 import * as os from 'os'
-import { ItemInSettingsJson } from '../model'
+import { ItemInSettingsJson, ScopeTarget } from '../model'
 import { DEFAULT_GROUP } from '../enum'
 import configMgr from './configMgr'
 import type { GitExtension, Repository, API } from '../git'
@@ -203,17 +203,89 @@ export function isSameResource(path1: string, path2: string): boolean {
   return resolved1 === resolved2
 }
 
-export async function getCurrentResources(): Promise<Array<ItemInSettingsJson>> {
-  const resources = ((await configMgr.get('resources')) as Array<ItemInSettingsJson | string>) || []
-  const newResources: Array<ItemInSettingsJson> = resources.map((item) => {
-    if (typeof item == 'string') {
-      return { filePath: item, group: DEFAULT_GROUP } as ItemInSettingsJson
-    } else {
-      return item
-    }
-  })
-  return newResources
+export interface ScopedResources {
+  workspace: Array<ItemInSettingsJson>
+  global: Array<ItemInSettingsJson>
+  merged: Array<ItemInSettingsJson>
 }
+
+export function isPathInWorkspace(filePath: string): boolean {
+  if (!vscode.workspace.workspaceFolders || vscode.workspace.workspaceFolders.length === 0) {
+    return false
+  }
+  if (isUriString(filePath)) {
+    return false
+  }
+  const resolved = path.normalize(resolveResourcePath(filePath))
+  const isWin = process.platform === 'win32' || /^[A-Za-z]:/.test(resolved)
+  for (const folder of vscode.workspace.workspaceFolders) {
+    const folderPath = path.normalize(folder.uri.fsPath)
+    const matches = isWin
+      ? resolved.toLowerCase().startsWith(folderPath.toLowerCase())
+      : resolved.startsWith(folderPath)
+    if (matches) {
+      return true
+    }
+  }
+  return false
+}
+
+function normalizeRawResources(
+  raw: Array<ItemInSettingsJson | string> | undefined,
+  scope: ScopeTarget,
+): Array<ItemInSettingsJson> {
+  if (!raw || !Array.isArray(raw)) {
+    return []
+  }
+  return raw
+    .filter((item) => {
+      const fp = typeof item === 'string' ? item : item?.filePath
+      return fp && !fp.startsWith('section:')
+    })
+    .map((item) => {
+      if (typeof item === 'string') {
+        return { filePath: item, group: DEFAULT_GROUP, scope }
+      }
+      return { filePath: item.filePath, group: item.group || DEFAULT_GROUP, scope }
+    })
+}
+
+export async function getScopedResources(): Promise<ScopedResources> {
+  const config = vscode.workspace.getConfiguration('favorites')
+  const useSeparate = <boolean>config.get('saveSeparated')
+
+  if (!isMultiRoots() && useSeparate) {
+    const separateResources = ((await configMgr.get('resources')) as Array<ItemInSettingsJson | string>) || []
+    const normalized = normalizeRawResources(separateResources, 'workspace')
+    return {
+      workspace: normalized,
+      global: [],
+      merged: normalized,
+    }
+  }
+
+  const inspected = configMgr.inspect<Array<ItemInSettingsJson | string>>('resources')
+  const workspaceRaw = inspected?.workspaceValue || inspected?.workspaceFolderValue || []
+  const globalRaw = inspected?.globalValue || []
+
+  const workspace = normalizeRawResources(workspaceRaw, 'workspace')
+  const global = normalizeRawResources(globalRaw, 'global')
+
+  const merged = [...workspace, ...global]
+
+  return {
+    workspace,
+    global,
+    merged,
+  }
+}
+
+export async function getCurrentResources(): Promise<Array<ItemInSettingsJson>> {
+  const scoped = await getScopedResources()
+  return scoped.merged
+}
+
+
 
 export function replaceArrayElements<T>(array: Array<T>, targetId: number, sourceId: number): Array<T> {
   return array.reduce(
@@ -224,6 +296,82 @@ export function replaceArrayElements<T>(array: Array<T>, targetId: number, sourc
     [] as T[],
   )
 }
+
+export async function reorderScopedResources(
+  action: 'up' | 'down' | 'top' | 'bottom',
+  filePath: string,
+  currentGroup: string,
+): Promise<void> {
+  const scoped = await getScopedResources()
+  const hasWorkspace = !!(vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0)
+
+  // Filter each partition by group
+  const wsCurrent = scoped.workspace.filter((r) => r.group === currentGroup)
+  const wsOther = scoped.workspace.filter((r) => r.group !== currentGroup)
+  const globalCurrent = scoped.global.filter((r) => r.group === currentGroup)
+  const globalOther = scoped.global.filter((r) => r.group !== currentGroup)
+
+  const wsIdx = wsCurrent.findIndex((r) => isSameResource(r.filePath, filePath))
+  const globalIdx = globalCurrent.findIndex((r) => isSameResource(r.filePath, filePath))
+
+  let newWs = [...wsCurrent]
+  let newGlobal = [...globalCurrent]
+  let wsChanged = false
+  let globalChanged = false
+
+  if (wsIdx !== -1) {
+    if (action === 'up' && wsIdx > 0) {
+      newWs = replaceArrayElements(newWs, wsIdx, wsIdx - 1)
+      wsChanged = true
+    } else if (action === 'down' && wsIdx < newWs.length - 1) {
+      newWs = replaceArrayElements(newWs, wsIdx, wsIdx + 1)
+      wsChanged = true
+    } else if (action === 'top' && wsIdx > 0) {
+      const item = newWs[wsIdx]
+      newWs.splice(wsIdx, 1)
+      newWs.unshift(item)
+      wsChanged = true
+    } else if (action === 'bottom' && wsIdx < newWs.length - 1) {
+      const item = newWs[wsIdx]
+      newWs.splice(wsIdx, 1)
+      newWs.push(item)
+      wsChanged = true
+    }
+  } else if (globalIdx !== -1) {
+    if (action === 'up' && globalIdx > 0) {
+      newGlobal = replaceArrayElements(newGlobal, globalIdx, globalIdx - 1)
+      globalChanged = true
+    } else if (action === 'down' && globalIdx < newGlobal.length - 1) {
+      newGlobal = replaceArrayElements(newGlobal, globalIdx, globalIdx + 1)
+      globalChanged = true
+    } else if (action === 'top' && globalIdx > 0) {
+      const item = newGlobal[globalIdx]
+      newGlobal.splice(globalIdx, 1)
+      newGlobal.unshift(item)
+      globalChanged = true
+    } else if (action === 'bottom' && globalIdx < newGlobal.length - 1) {
+      const item = newGlobal[globalIdx]
+      newGlobal.splice(globalIdx, 1)
+      newGlobal.push(item)
+      globalChanged = true
+    }
+  }
+
+  if (wsChanged && hasWorkspace) {
+    const finalWs = [...newWs, ...wsOther].map((r) => ({ filePath: r.filePath, group: r.group }))
+    await configMgr.save('resources', finalWs, vscode.ConfigurationTarget.Workspace)
+  }
+  if (globalChanged) {
+    const finalGlobal = [...newGlobal, ...globalOther].map((r) => ({ filePath: r.filePath, group: r.group }))
+    await configMgr.save('resources', finalGlobal, vscode.ConfigurationTarget.Global)
+  }
+
+  if (hasWorkspace) {
+    await configMgr.save('sortOrder', 'MANUAL', vscode.ConfigurationTarget.Workspace)
+  }
+  await configMgr.save('sortOrder', 'MANUAL', vscode.ConfigurationTarget.Global)
+}
+
 
 export function getGitApi(): API | null {
   const gitExtension = vscode.extensions.getExtension<GitExtension>('vscode.git')

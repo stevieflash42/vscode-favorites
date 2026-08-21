@@ -2,7 +2,7 @@ import * as vscode from 'vscode'
 
 import { Resource } from '../provider/FavoritesProvider'
 import configMgr from '../helper/configMgr'
-import { getCurrentResources, isSameResource } from '../helper/util'
+import { getScopedResources, isSameResource } from '../helper/util'
 import { DEFAULT_GROUP } from '../enum'
 
 export function deleteFavorite() {
@@ -15,22 +15,31 @@ export function deleteFavorite() {
         value = vscode.window.activeTextEditor.document.uri
       }
 
-      const previousResources = await getCurrentResources()
+      const scoped = await getScopedResources()
       const targetPath = (value as Resource).value || (value as vscode.Uri).fsPath || (value as vscode.Uri).toString()
       const currentGroup = ((await configMgr.get('currentGroup')) as string) || DEFAULT_GROUP
+      const hasWorkspace = !!(vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0)
 
-      await configMgr.save(
-        'resources',
-        previousResources.filter((r) => {
-          if (r.group === currentGroup && isSameResource(r.filePath, targetPath)) {
-            return false
-          }
-          return true
-        }),
-      )
+      const wsMatches = scoped.workspace.some((r) => r.group === currentGroup && isSameResource(r.filePath, targetPath))
+      const globalMatches = scoped.global.some((r) => r.group === currentGroup && isSameResource(r.filePath, targetPath))
+
+      if (wsMatches && hasWorkspace) {
+        const newWs = scoped.workspace
+          .filter((r) => !(r.group === currentGroup && isSameResource(r.filePath, targetPath)))
+          .map((r) => ({ filePath: r.filePath, group: r.group }))
+        await configMgr.save('resources', newWs, vscode.ConfigurationTarget.Workspace)
+      }
+
+      if (globalMatches) {
+        const newGlobal = scoped.global
+          .filter((r) => !(r.group === currentGroup && isSameResource(r.filePath, targetPath)))
+          .map((r) => ({ filePath: r.filePath, group: r.group }))
+        await configMgr.save('resources', newGlobal, vscode.ConfigurationTarget.Global)
+      }
     } catch (error) {
       console.error('Error deleting from favorites:', error)
       vscode.window.showErrorMessage('Failed to delete resource from favorites')
     }
   })
 }
+

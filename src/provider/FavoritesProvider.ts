@@ -4,6 +4,8 @@ import * as os from 'os'
 
 import {
   getCurrentResources,
+  getScopedResources,
+  isPathInWorkspace,
   isMultiRoots,
   pathResolve,
   resolveResourcePath,
@@ -14,7 +16,7 @@ import {
 } from '../helper/util'
 import configMgr from '../helper/configMgr'
 import { DEFAULT_GROUP, FileStat } from '../enum'
-import { Item, ItemInSettingsJson } from '../model'
+import { Item, ItemInSettingsJson, ScopeTarget } from '../model'
 
 export class FavoritesProvider
   implements vscode.TreeDataProvider<Resource>, vscode.TreeDragAndDropController<Resource>
@@ -53,26 +55,42 @@ export class FavoritesProvider
   }
 
   getChildren(element?: Resource): Thenable<Resource[]> {
-    return this.getSortedFavoriteResources().then(async (resources) => {
-      if (!resources || !resources.length) {
-        return []
-      }
+    return (async () => {
       const currentGroup = ((await configMgr.get('currentGroup')) as string) || DEFAULT_GROUP
+      const hasWorkspace = !!(vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0)
 
       if (!element) {
-        return Promise.all(resources.map((r) => this.getResourceStat(r)))
-          .then((data: Array<Item>) => {
-            return data.filter((i) => i.stat !== FileStat.NEITHER)
-          })
-          .then((data: Array<Item>) => {
-            return data.filter((i) => i.group === currentGroup)
-          })
-          .then((data: Array<Item>) => this.data2Resource(data, 'resource'))
+        if (!hasWorkspace) {
+          return [new SectionResource('Global', 'global')]
+        }
+        return [
+          new SectionResource('Workspace', 'workspace'),
+          new SectionResource('Global', 'global'),
+        ]
       }
 
+      if (element instanceof SectionResource || element.contextValue?.startsWith('section.')) {
+        const targetScope: ScopeTarget =
+          (element as SectionResource).sectionScope || (element.contextValue === 'section.workspace' ? 'workspace' : 'global')
+        const scoped = await getScopedResources()
+        const targetList = targetScope === 'workspace' ? scoped.workspace : scoped.global
+        const sort = this.getConfig<string>('favorites', 'sortOrder') || 'ASC'
+
+        let sortedList = targetList.filter((r) => r.group === currentGroup)
+        if (sort !== 'MANUAL') {
+          const sortedItems = await this.sortResources(sortedList, sort)
+          sortedList = sortedItems.map((r) => ({ filePath: r.filePath, group: r.group, scope: r.scope }))
+        }
+        const stats = await Promise.all(sortedList.map((r) => this.getResourceStat(r)))
+        const valid = stats.filter((i) => i.stat !== FileStat.NEITHER)
+        return this.data2Resource(valid, 'resource')
+      }
+
+
       return this.getChildrenResources({ filePath: element.value, group: currentGroup })
-    })
+    })()
   }
+
 
   private getUriFromPath(filePath: string): vscode.Uri {
     return getResourceUri(filePath)
@@ -213,10 +231,16 @@ export class FavoritesProvider
       return resources
     }
 
-    return this.sortResources(
-      resources.map((item) => item),
-      sort,
-    ).then((res) => res.map((r) => ({ filePath: r.filePath, group: r.group })))
+    const workspaceResources = resources.filter((r) => r.scope === 'workspace')
+    const globalResources = resources.filter((r) => r.scope !== 'workspace')
+
+    const sortedWorkspace = await this.sortResources(workspaceResources, sort)
+    const sortedGlobal = await this.sortResources(globalResources, sort)
+
+    return [
+      ...sortedWorkspace.map((r) => ({ filePath: r.filePath, group: r.group, scope: r.scope })),
+      ...sortedGlobal.map((r) => ({ filePath: r.filePath, group: r.group, scope: r.scope })),
+    ]
   }
 
   private compareByFileType(a: Item, b: Item): number {
@@ -291,6 +315,7 @@ export class FavoritesProvider
             stat: FileStat.FILE,
             uri,
             group: item.group,
+            scope: item.scope,
           }
         }
         if (stats.isDirectory()) {
@@ -299,6 +324,7 @@ export class FavoritesProvider
             stat: FileStat.DIRECTORY,
             uri,
             group: item.group,
+            scope: item.scope,
           }
         }
       }
@@ -309,6 +335,7 @@ export class FavoritesProvider
       filePath: item.filePath,
       stat: FileStat.NEITHER,
       group: item.group,
+      scope: item.scope,
     }
   }
 
@@ -326,6 +353,7 @@ export class FavoritesProvider
               stat: FileStat.FILE,
               uri,
               group: item.group,
+              scope: item.scope,
             })
           }
           if (fileStat.type & vscode.FileType.Directory) {
@@ -334,6 +362,7 @@ export class FavoritesProvider
               stat: FileStat.DIRECTORY,
               uri,
               group: item.group,
+              scope: item.scope,
             })
           }
 
@@ -342,6 +371,7 @@ export class FavoritesProvider
             stat: FileStat.NEITHER,
             uri,
             group: item.group,
+            scope: item.scope,
           })
         },
         (error) => {
@@ -379,7 +409,7 @@ export class FavoritesProvider
     const normalizedPath = item.filePath.replace(/\\/g, '/')
     const label = path.posix.basename(normalizedPath)
 
-    return new Resource(label, collapsibleState, item.filePath, finalContextValue, command, uri)
+    return new Resource(label, collapsibleState, item.filePath, finalContextValue, command, uri, item.scope)
   }
 
   private data2Resource(data: Array<Item>, contextValue: string): Array<Resource> {
@@ -389,6 +419,7 @@ export class FavoritesProvider
     //   to be smarter about which commands to offer.
     return data.map((item) => this.createResource(item, contextValue))
   }
+
 
   handleDrag(
     source: readonly Resource[],
@@ -436,44 +467,79 @@ export class FavoritesProvider
         return
       }
 
-      const currentResources = await getCurrentResources()
+      const scoped = await getScopedResources()
       const currentGroup = ((await configMgr.get('currentGroup')) as string) || DEFAULT_GROUP
 
-      // Filter resources to only those in the current group
-      const currentGroupResources = currentResources.filter((item) => item.group === currentGroup)
-      const otherGroupResources = currentResources.filter((item) => item.group !== currentGroup)
+      // Filter each partition to currentGroup vs other groups
+      const wsCurrent = scoped.workspace.filter((r) => r.group === currentGroup)
+      const wsOther = scoped.workspace.filter((r) => r.group !== currentGroup)
+      const globalCurrent = scoped.global.filter((r) => r.group === currentGroup)
+      const globalOther = scoped.global.filter((r) => r.group !== currentGroup)
 
-      // Remove source items from current group resources (for internal drag)
-      const remainingResources = currentGroupResources.filter(
-        (item) => !sourcePaths.some((sp) => isSameResource(sp, item.filePath)),
-      )
+      // Remove sourcePaths from both partitions
+      const cleanWsCurrent = wsCurrent.filter((r) => !sourcePaths.some((sp) => isSameResource(sp, r.filePath)))
+      const cleanGlobalCurrent = globalCurrent.filter((r) => !sourcePaths.some((sp) => isSameResource(sp, r.filePath)))
 
-      // Determine insertion point
-      let insertIndex = remainingResources.length
+      // Determine target partition
+      let targetScope: ScopeTarget = 'workspace'
+      let isTargetSection = false
       if (target) {
-        const targetIndex = remainingResources.findIndex((item) => isSameResource(item.filePath, target.value))
-        if (targetIndex !== -1) {
-          insertIndex = targetIndex
+        if (target instanceof SectionResource || target.contextValue?.startsWith('section.')) {
+          targetScope = (target as SectionResource).sectionScope || (target.contextValue === 'section.workspace' ? 'workspace' : 'global')
+          isTargetSection = true
+        } else {
+          targetScope = target.scope || (isPathInWorkspace(target.value) ? 'workspace' : 'global')
         }
+      } else if (!vscode.workspace.workspaceFolders || vscode.workspace.workspaceFolders.length === 0) {
+        targetScope = 'global'
+      } else {
+        targetScope = isPathInWorkspace(sourcePaths[0]) ? 'workspace' : 'global'
       }
 
-      // Create new items for source paths
-      const sourceItems = sourcePaths.map((filePath) => ({
+      const newSourceItems: Array<ItemInSettingsJson> = sourcePaths.map((filePath) => ({
         filePath,
         group: currentGroup,
+        scope: targetScope,
       }))
 
-      // Insert source items at the determined position
-      const newResources = [
-        ...remainingResources.slice(0, insertIndex),
-        ...sourceItems,
-        ...remainingResources.slice(insertIndex),
-        ...otherGroupResources,
-      ]
+      let newWs: Array<ItemInSettingsJson> = cleanWsCurrent
+      let newGlobal: Array<ItemInSettingsJson> = cleanGlobalCurrent
 
-      // Update the configuration
-      await configMgr.save('resources', newResources)
-      // Set sort order to MANUAL when drag and drop occurs
+      if (targetScope === 'workspace') {
+        let insertIndex = cleanWsCurrent.length
+        if (target && !isTargetSection) {
+          const idx = cleanWsCurrent.findIndex((r) => isSameResource(r.filePath, target.value))
+          if (idx !== -1) {
+            insertIndex = idx
+          }
+        }
+        newWs = [
+          ...cleanWsCurrent.slice(0, insertIndex),
+          ...newSourceItems,
+          ...cleanWsCurrent.slice(insertIndex),
+        ]
+      } else {
+        let insertIndex = cleanGlobalCurrent.length
+        if (target && !isTargetSection) {
+          const idx = cleanGlobalCurrent.findIndex((r) => isSameResource(r.filePath, target.value))
+          if (idx !== -1) {
+            insertIndex = idx
+          }
+        }
+        newGlobal = [
+          ...cleanGlobalCurrent.slice(0, insertIndex),
+          ...newSourceItems,
+          ...cleanGlobalCurrent.slice(insertIndex),
+        ]
+      }
+
+      const finalWs = [...newWs, ...wsOther].map((r) => ({ filePath: r.filePath, group: r.group }))
+      const finalGlobal = [...newGlobal, ...globalOther].map((r) => ({ filePath: r.filePath, group: r.group }))
+
+      if (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0) {
+        await configMgr.save('resources', finalWs, vscode.ConfigurationTarget.Workspace)
+      }
+      await configMgr.save('resources', finalGlobal, vscode.ConfigurationTarget.Global)
       await configMgr.save('sortOrder', 'MANUAL')
 
       // Refresh the tree view
@@ -486,6 +552,7 @@ export class FavoritesProvider
 
 export class Resource extends vscode.TreeItem {
   public resourceUri: vscode.Uri
+  public scope?: ScopeTarget
 
   constructor(
     public label: string,
@@ -494,10 +561,32 @@ export class Resource extends vscode.TreeItem {
     public contextValue: string,
     public command?: vscode.Command,
     public uri?: vscode.Uri,
+    scope?: ScopeTarget,
   ) {
     super(label, collapsibleState)
 
     this.resourceUri = uri ? uri : getResourceUri(value)
     this.tooltip = value
+    this.scope = scope
   }
 }
+
+export class SectionResource extends Resource {
+  constructor(
+    public label: string,
+    public sectionScope: ScopeTarget,
+  ) {
+    super(
+      label,
+      vscode.TreeItemCollapsibleState.Expanded,
+      `section:${sectionScope}`,
+      `section.${sectionScope}`,
+      undefined,
+      undefined,
+      sectionScope,
+    )
+    this.iconPath = new vscode.ThemeIcon(sectionScope === 'workspace' ? 'root-folder' : 'globe')
+    this.tooltip = `${label} Favorites`
+  }
+}
+

@@ -1,8 +1,6 @@
 import * as vscode from 'vscode'
-import { getCurrentResources, toRelativePath, isSameResource } from '../helper/util'
+import { getScopedResources, toRelativePath, isSameResource, isPathInWorkspace } from '../helper/util'
 import configMgr from '../helper/configMgr'
-import { DEFAULT_GROUP } from '../enum'
-import { ItemInSettingsJson } from '../model'
 
 export function addToFavoritesGroup() {
   return vscode.commands.registerCommand('favorites.addToFavoritesGroup', async (fileUri?: vscode.Uri) => {
@@ -29,21 +27,30 @@ export function addToFavoritesGroup() {
         return // User canceled
       }
 
-      const previousResources = await getCurrentResources()
+      const scoped = await getScopedResources()
       const newResource = toRelativePath(fileUri)
 
       // Check if the resource is already in the group
-      if (previousResources.some((r) => isSameResource(r.filePath, newResource) && r.group === selectedGroup)) {
+      if (scoped.merged.some((r) => isSameResource(r.filePath, newResource) && r.group === selectedGroup)) {
         return vscode.window.showInformationMessage('Resource already in this group')
       }
 
-      // Add to favorites with the selected group
-      await configMgr.save(
-        'resources',
-        previousResources.concat([
-          { filePath: newResource, group: selectedGroup },
-        ] as Array<ItemInSettingsJson>),
-      )
+      const hasWorkspace = !!(vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0)
+      const isWs = hasWorkspace && isPathInWorkspace(newResource)
+
+      if (isWs) {
+        const newWs = [...scoped.workspace, { filePath: newResource, group: selectedGroup }].map((r) => ({
+          filePath: r.filePath,
+          group: r.group,
+        }))
+        await configMgr.save('resources', newWs, vscode.ConfigurationTarget.Workspace)
+      } else {
+        const newGlobal = [...scoped.global, { filePath: newResource, group: selectedGroup }].map((r) => ({
+          filePath: r.filePath,
+          group: r.group,
+        }))
+        await configMgr.save('resources', newGlobal, vscode.ConfigurationTarget.Global)
+      }
 
       // Switch current group to the selected group
       await configMgr.save('currentGroup', selectedGroup)
@@ -57,3 +64,4 @@ export function addToFavoritesGroup() {
     }
   })
 }
+

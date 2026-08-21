@@ -4,23 +4,23 @@ import { Resource, FavoritesProvider } from '../provider/FavoritesProvider'
 import configMgr from '../helper/configMgr'
 
 export function toggleSort(favoritesProvider: FavoritesProvider) {
-  return vscode.commands.registerCommand('favorites.nav.sort', async function(value: Resource) {
+  return vscode.commands.registerCommand('favorites.nav.sort', async function (value: Resource) {
     const config = vscode.workspace.getConfiguration('favorites')
-
     const sort = <string>config.get('sortOrder')
 
+    let nextSort = 'ASC'
     if (sort === 'MANUAL') {
-      return config.update('sortOrder', 'ASC', false)
+      nextSort = 'ASC'
+    } else if (sort === 'ASC') {
+      nextSort = 'DESC'
+    } else if (sort === 'DESC') {
+      nextSort = 'FILETYPE'
+    } else {
+      nextSort = 'ASC'
     }
 
-    if (sort === 'ASC') {
-      return config.update('sortOrder', 'DESC', false)
-    }
-
-    if (sort === 'DESC') {
-      return config.update('sortOrder', 'FILETYPE', false)
-    }
-
-    config.update('sortOrder', 'ASC', false)
+    await configMgr.save('sortOrder', nextSort)
+    favoritesProvider.refresh()
   })
 }
+

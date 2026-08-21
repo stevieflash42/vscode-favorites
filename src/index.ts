@@ -3,7 +3,7 @@ import * as path from 'path'
 import { FavoritesProvider } from './provider/FavoritesProvider'
 import { GroupCommandProvider } from './provider/GroupCommandProvider'
 import configMgr from './helper/configMgr'
-import { resolveResourcePath, toRelativePath, isSameResource } from './helper/util'
+import { resolveResourcePath, toRelativePath, isSameResource, getScopedResources } from './helper/util'
 
 import {
   addToFavorites,
@@ -76,32 +76,47 @@ export function activate(context: vscode.ExtensionContext) {
   // Listen for file rename events to update favorites
   vscode.workspace.onDidRenameFiles(
     async (event) => {
-      const resources = ((await configMgr.get('resources')) as Array<any>) || []
-      let updated = false
+      const scoped = await getScopedResources()
+      const hasWorkspace = !!(vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0)
+      let wsUpdated = false
+      let globalUpdated = false
 
-      const updatedResources = resources.map((resource) => {
-        if (typeof resource === 'string') {
-          return resource
-        }
-
-        // Check if this resource was renamed
-        for (const rename of event.files) {
-          if (isSameResource(resource.filePath, rename.oldUri.fsPath)) {
-            updated = true
-            return { ...resource, filePath: toRelativePath(rename.newUri) }
+      const updateList = (list: Array<any>, setUpdated: () => void) => {
+        return list.map((resource) => {
+          if (typeof resource === 'string') {
+            for (const rename of event.files) {
+              if (isSameResource(resource, rename.oldUri.fsPath)) {
+                setUpdated()
+                return toRelativePath(rename.newUri)
+              }
+            }
+            return resource
           }
-        }
-        return resource
+
+          for (const rename of event.files) {
+            if (isSameResource(resource.filePath, rename.oldUri.fsPath)) {
+              setUpdated()
+              return { filePath: toRelativePath(rename.newUri), group: resource.group }
+            }
+          }
+          return { filePath: resource.filePath, group: resource.group }
+        })
+      }
+
+      const updatedWs = updateList(scoped.workspace, () => {
+        wsUpdated = true
+      })
+      const updatedGlobal = updateList(scoped.global, () => {
+        globalUpdated = true
       })
 
       // Check if any renamed file is inside a favorite folder
       let folderUpdated = false
-      for (const resource of resources) {
+      for (const resource of scoped.merged) {
         if (typeof resource === 'object' && resource.filePath) {
           const folderPath = path.normalize(resolveResourcePath(resource.filePath))
           const isWin = process.platform === 'win32' || /^[A-Za-z]:/.test(folderPath)
 
-          // Check if any renamed file is inside this folder
           for (const rename of event.files) {
             const oldPath = path.normalize(rename.oldUri.fsPath)
             const prefix = folderPath.endsWith(path.sep) ? folderPath : folderPath + path.sep
@@ -121,11 +136,14 @@ export function activate(context: vscode.ExtensionContext) {
         }
       }
 
-      if (updated) {
-        await configMgr.save('resources', updatedResources)
-        favoritesProvider.refresh()
-      } else if (folderUpdated) {
-        // Refresh if any file inside a favorite folder was renamed
+      if (wsUpdated && hasWorkspace) {
+        await configMgr.save('resources', updatedWs, vscode.ConfigurationTarget.Workspace)
+      }
+      if (globalUpdated) {
+        await configMgr.save('resources', updatedGlobal, vscode.ConfigurationTarget.Global)
+      }
+
+      if (wsUpdated || globalUpdated || folderUpdated) {
         favoritesProvider.refresh()
       }
     },

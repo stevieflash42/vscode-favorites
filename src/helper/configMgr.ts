@@ -18,12 +18,23 @@ class ConfigMgr {
     return this.readFromSeparateFile(key)
   }
 
-  async save(key: string, value: any): Promise<void> {
+  inspect<T>(key: string) {
+    const config = vscode.workspace.getConfiguration('favorites')
+    return config.inspect<T>(key)
+  }
+
+  async save(key: string, value: any, target?: vscode.ConfigurationTarget | boolean): Promise<void> {
     const config = vscode.workspace.getConfiguration('favorites')
     const useSeparate = <boolean>config.get('saveSeparated')
 
     if (isMultiRoots() || !useSeparate) {
-      await config.update(key, value, false)
+      const configTarget =
+        target !== undefined
+          ? target
+          : vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0
+          ? vscode.ConfigurationTarget.Workspace
+          : vscode.ConfigurationTarget.Global
+      await config.update(key, value, configTarget)
       this.eventEmitter.fire()
       return
     }
@@ -31,6 +42,7 @@ class ConfigMgr {
     await this.writeToSeparateFile(key, value)
     this.eventEmitter.fire()
   }
+
 
   private async readFromSeparateFile(key: string): Promise<any> {
     try {
